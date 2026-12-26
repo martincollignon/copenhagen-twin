@@ -227,9 +227,8 @@ class LightingSystem {
     // whatever its size)
     this.sky = new SkyMesh();
     this.sky.scale.setScalar(200000);
-    this.sky.turbidity.value = 8.0;
     this.sky.rayleigh.value = 2.8;
-    this.sky.mieCoefficient.value = 0.008;
+    this.sky.mieCoefficient.value = 0.032;
     this.sky.mieDirectionalG.value = 0.88;
     this.sky.cloudScale.value = 0.00018;
     this.sky.cloudSpeed.value = 0.000015;
@@ -401,9 +400,8 @@ class LightingSystem {
     if (this.uFogDensity) this.uFogDensity.value = fogDensity;
 
     // Update physical Preetham SkyMesh uniforms
-    this.sky.turbidity.value = turbidity;
     this.sky.rayleigh.value = rayleigh;
-    this.sky.mieCoefficient.value = mieCoefficient;
+    this.sky.mieCoefficient.value = mieCoefficient * turbidity / 2; // r188 folds the turbidity (haze) into the Mie coefficient
     this.sky.mieDirectionalG.value = p.mieDirectionalG;
     this.sky.cloudCoverage.value = cloudCoverage;
     this.sky.cloudDensity.value = cloudDensity;

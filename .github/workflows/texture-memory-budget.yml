@@ -28,7 +28,7 @@ jobs:
         run: node --test tests/facade-program.test.cjs tests/rigid-meshes.test.cjs tests/tile-rings.test.mjs
       - name: Check streamed replacement, shared slicing, and photo draw budgets
         run: node --test tests/buildings-stream-lifecycle.test.cjs tests/yield-frame.test.cjs tests/photo-draw-budget.test.cjs tests/detail-overrides.test.mjs
-      - name: Check static instance compaction
-        run: node --test tests/static-instance-cache.test.mjs
+      - name: Check static instance compaction, far cells and idle props
+        run: node --test tests/static-instance-cache.test.mjs tests/far-cells.test.mjs tests/idle-props.test.cjs
       - name: Check collision geometry and actor interactions
         run: node --test tests/collision-shapes.test.mjs tests/static-colliders.test.mjs tests/city-collisions.test.mjs tests/collisions-city.test.mjs tests/controllers.test.cjs tests/traffic.test.cjs tests/traffic-performance.test.cjs tests/cph-boot.test.cjs tests/goboat-navigation.test.mjs tests/goboat-harbour.test.mjs

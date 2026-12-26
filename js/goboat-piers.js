@@ -1,3 +1,4 @@
+import { mergeRigidMeshes } from './rigid-meshes.js';
 import * as THREE from 'three/webgpu';
 import { createGoBoat } from './goboat.js';
 import { GOBOAT_SEA_LEVEL_LOCAL } from './goboat-navigation.js';
@@ -186,6 +187,8 @@ export function createGoBoatPiers({ records = GOBOAT_PIER_RECORDS, frame = null,
     record.waterLevel = waterLevel;
     buildPier(group, record); fleets.push(addFleet(group, record, waterLevel));
   }
+  mergeRigidMeshes(group); // the buoys and decks: one mesh per material
+  group.userData.reflectFrom = normalized[0]?.departurePoint; // where it is, for the reflection's range (js/world.js)
   const getDeckHeightAt = (x, z) => {
     for (const record of normalized) {
       const flat = record.dockRing;

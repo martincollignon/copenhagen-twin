@@ -112,3 +112,21 @@ uv run --with playwright python tools/shoot-stream.py \
 ```
 
 Final validation: 542 Node tests passed, 17 requiring local data were skipped, and none failed. The boot/cache tests passed again after serializing startup compilation. The final two-lap night soak reported no console or streamer errors, unloaded 53 tiles, and held heap growth between laps to 0.1% (815.7 → 816.4 MB). With the harness's default vsync, those night laps averaged 17.0 and 17.7 FPS and still contained 250–283 ms frames. This is a correctness and memory check, not a matched day/night FPS comparison; further frame-time work remains.
+
+### Follow-up: fewer objects per frame, three.js r188
+
+Frame time is bound by the CPU: hiding the whole scene leaves about 5 ms, halving the resolution changes little, and about 70 % of a frame is spent submitting objects. This pass therefore cuts the objects submitted (a `BatchedMesh` counts once, whatever its sub-draws).
+
+- The far ring is merged into cells of 4 x 4 tiles (`js/far-cells.js`). A tile that becomes resident is hidden by degenerating its index range; cells are computed and merged over several frames.
+- Parked player vehicles cast one merged silhouette per shadow side (`js/idle-props.js`). Moored swan boats and the GoBoat pier are merged per material. The pier and an unused GoBoat are hidden beyond 2 km; parked vehicles and the pier leave the planar reflection beyond 400 m.
+- r188 reflects ambient and hemisphere lights as a distant environment. The water already adds its own reflected sky, so it opts out of that term.
+
+| View | Objects per frame, before / after | Median CPU ms, before / after (two runs each) |
+| --- | ---: | ---: |
+| Street | 1,384 / 850 | 40.4–46.4 / 23.8–25.1 |
+| Lake | 1,786 / 1,044 | 41.6–50.5 / 23.3–24.5 |
+| Aerial | 1,657 / 1,124 | 51.6–52.4 / 27.5–29.1 |
+
+Headless Chromium, Metal WebGPU, M3 Max, 1920×1080, baseline c230030. The machine was heavily loaded by other jobs (load average 40–60) and the runs were in opposite orders, so the object counts are firm and the times are indicative only.
+
+`MeshletDrawingPipeline` as a drop-in gave no measured gain: it rejects `BatchedMesh` (walls, roofs, doors), raises validation errors with the planar reflector, and without batching exceeds the default 128 MiB storage-binding limit.
