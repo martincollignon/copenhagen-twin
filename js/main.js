@@ -767,7 +767,10 @@ async function initApp() {
     const T2 = frameProbe ? performance.now() : 0;
     lightingSystem.update(cameraSystem.currentPos);
     audioSystem.update(dt, elapsed, cameraSystem.camera, lightingSystem.activePresetId === 'midnight');
-    if (warmedUp) updateSceneCulling(cameraSystem.camera.position); // the warm-up frame draws every chunk
+    if (warmedUp) { // the warm-up frame draws everything
+      updateSceneCulling(cameraSystem.camera.position);
+      controllerManager.cullIdleProps(cameraSystem.camera.position);
+    }
 
     // Render frame via TSL RenderPipeline (SSR + Bloom)
     if (!warmedUp) {

@@ -717,6 +717,10 @@ async function buildStreamedWorld(scene, store, { markInit, debug, water, treeDa
   // small things that add draw calls but nothing to a reflection at 25 % scale: people, cyclists and cars, grass tufts, street furniture other than
   // trees and lamp poles (`?reflect=nosmall` keeps them)
   const SMALL = /^(bollards|bins|bin-stands|glass-containers|benches|bike-|bikes-|parking-meters|bus-|rescue-posts|lake-posts|monuments|lamp-wires|lamp-pendants|tree-litter|PeopleNear|PeopleFar)/;
+  // the player's vehicles and the GoBoat pier reflect only near the camera: at 25 % scale they are a pixel or two beyond REFLECT_PROPS
+  const PROPS = /^(Player(CargoBike|Cyclist|Car|GoBoat)|GoBoatIslandsBryggePier)$/;
+  const REFLECT_PROPS = 400;
+  let propRefs = [];
   let smallRefs = [];
   let smallAge = Infinity;
   const smallThings = () => {
@@ -724,11 +728,18 @@ async function buildStreamedWorld(scene, store, { markInit, debug, water, treeDa
     if (smallAge++ >= 90) {
       smallAge = 0;
       smallRefs = [];
+      propRefs = [];
       scene.traverse((o) => {
+        if (PROPS.test(o.name)) propRefs.push(o);
         if (o.name === 'CopenhagenCyclists' || o.name === 'TrafficAndPedestrians' || o.name === 'grass-tufts' || SMALL.test(o.name)) smallRefs.push(o);
       });
     }
-    return smallRefs;
+    const cam = cullRefs.camera?.position;
+    if (!cam) return smallRefs;
+    return smallRefs.concat(propRefs.filter((o) => {
+      const p = o.userData.reflectFrom || o.position;
+      return Math.hypot(p.x - cam.x, p.z - cam.z) > REFLECT_PROPS;
+    }));
   };
   const reflectionCull = () => {
     const out = [cullRefs.far?.group, ...smallThings()];

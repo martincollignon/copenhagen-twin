@@ -1,4 +1,5 @@
 import * as THREE from 'three/webgpu';
+import { mergeRigidMeshes } from './rigid-meshes.js';
 
 const white = new THREE.MeshPhysicalMaterial({ color: 0xf3f2ec, roughness: 0.29, metalness: 0.02, clearcoat: 0.6, clearcoatRoughness: 0.24 });
 const black = new THREE.MeshStandardMaterial({ color: 0x171919, roughness: 0.4 });
@@ -166,5 +167,6 @@ export function createSwanBoat() {
   pedals.name = 'EnclosedPedalCrank';
   paddleWheel.name = 'EnclosedDrive';
   group.add(pedals, paddleWheel);
+  mergeRigidMeshes(group); // one mesh per material: a moored fleet is over a dozen of these
   return { group, pedals, paddleWheel };
 }

@@ -31,6 +31,7 @@ import { HEADLIGHTS, createVehicleHeadlight, placeVehicleHeadlight } from './veh
 import { collisionBody, buildingContact } from './collision-shapes.js';
 import { createStaticIndex } from './static-colliders.js';
 import { mergeRigidMeshes } from './rigid-meshes.js';
+import { createIdleShadow, withinRange } from './idle-props.js';
 
 // js/controllers.js
 // Sculpted, non-blocky GTA 6-style 3D models, animations, and physics controllers
@@ -1980,6 +1981,18 @@ class ThirdPersonControllerManager {
     }
 
     this.poseCharacters(dt);
+    for (const mode of ['car', 'cyclist', 'cargobike']) {
+      const e = this.entities[mode];
+      (e.idleShadow ||= createIdleShadow(e.mesh)).update(dt, this.activeMode !== mode);
+    }
+  }
+
+  /** Hides the GoBoat and its pier while they are too far from the camera to be seen (main.js, every frame). */
+  cullIdleProps(cameraPosition) {
+    if (!this.goBoatNavigation) return;
+    const boat = this.entities.goboat;
+    boat.mesh.visible = this.activeMode === 'goboat' || withinRange(boat.position, cameraPosition);
+    this.goBoatPiers.group.visible = this.goBoatPiers.records.some((r) => withinRange(r.departurePoint, cameraPosition));
   }
 
   updatePerson(dt) {

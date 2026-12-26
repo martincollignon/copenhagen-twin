@@ -2,16 +2,18 @@ import * as THREE from 'three/webgpu';
 import { attribute } from 'three/tsl';
 import { farTileArrays, farGroundArrays, farWaterArrays, FAR_COLORS } from './far-lod-geometry.js';
 import { disposeTree } from './dispose-tree.js';
+import { farCellKey, mergeFarSteps, setRangeVisible } from './far-cells.js';
 
 // js/far-lod.js
 // The far ring (docs/citywide-plan.md, C5): everything beyond the tiles the streamer keeps resident. One compact citywide layer
-// (data/city/far.bin + far.json, tools/cph-geodata/far_lod.py) is loaded once; per tile it becomes two cheap meshes (merged
-// prisms for the buildings, a 16 x 16 ground grid) built when the tile comes within `range` of the camera and hidden while the
-// tile is resident near or mid. Beside them: the city's water polygons (lakes, ponds, the harbour) at their levels and one sea
+// (data/city/far.bin + far.json, tools/cph-geodata/far_lod.py) is loaded once. The tiles are merged into cells of 4 x 4 (2 km): one mesh each
+// for the buildings (merged prisms), the ground (16 x 16 grids) and the water of a cell, so the ring costs some tens of draws instead of
+// over a thousand. A cell is built when it comes within `range` of the camera; a tile is hidden, by degenerating its stretch of the cell's
+// indices, while it is resident near or mid. Beside them: the city's water polygons (lakes, ponds, the harbour) at their levels and one sea
 // plane out to the horizon.
 //
-// The far materials are plain vertex-coloured standard materials (no shadows, no facade shader, no textures); a tile build is a
-// few ms (farTileArrays) and one per frame at most, nearest first.
+// The far materials are plain vertex-coloured standard materials (no shadows, no facade shader, no textures); a tile takes
+// a few ms (farTileArrays); a cell's tiles are computed over several frames within a budget, nearest cell first, then merged at once.
 
 const FAR_RANGE = 9000; // tiles beyond this are not built (the city is 18 km across: the horizon is fogged anyway)
 const SEA_SIZE = 90000;
@@ -19,8 +21,9 @@ const SEA_SIZE = 90000;
 function toGeometry(a) {
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.BufferAttribute(a.position, 3));
-  if (a.normal) g.setAttribute('normal', new THREE.BufferAttribute(a.normal, 4, true));
+  if (a.normal) g.setAttribute('normal', a.normal instanceof Int8Array ? new THREE.BufferAttribute(a.normal, 4, true) : new THREE.BufferAttribute(a.normal, 3));
   if (a.color) g.setAttribute('color', new THREE.BufferAttribute(a.color, 4, true));
+  if (a.waterTint) g.setAttribute('waterTint', new THREE.BufferAttribute(a.waterTint, 1));
   g.setIndex(new THREE.BufferAttribute(a.index, 1));
   g.computeBoundingSphere();
   return g;
@@ -54,7 +57,6 @@ export function createFarLayer(scene, { header, buffer, bounds, isResident = () 
   const sea = header.sea ?? -6.84;
   const buildingMaterial = farMaterial('far-buildings');
   const groundMaterial = farMaterial('far-ground', { roughness: 1 });
-  const tiles = new Map(); // id -> { ground, buildings, distance }
   const stats = { tiles: 0, visible: 0, triangles: 0, buildMs: 0, maxBuildMs: 0, builds: 0, bytes: buffer.byteLength, water: 0 };
   let lastRun = -Infinity;
   const ids = Object.keys(header.tiles).filter((id) => bounds.has(id));
@@ -108,75 +110,117 @@ export function createFarLayer(scene, { header, buffer, bounds, isResident = () 
     group.add(seaMesh);
   }
 
-  function buildTile(id) {
-    const t0 = performance.now();
+  const cells = new Map(); // key -> { key, ids, bounds, parts, toMerge, merged (being built), next, meshes (in the scene), triangles }
+  for (const id of ids) {
+    const b = bounds.get(id);
+    const key = farCellKey(b);
+    let cell = cells.get(key);
+    if (!cell) cells.set(key, (cell = { key, ids: [], bounds: [Infinity, Infinity, -Infinity, -Infinity], parts: null, toMerge: null, merged: null, next: 0, meshes: null, triangles: 0 }));
+    cell.ids.push(id);
+    cell.bounds = [Math.min(cell.bounds[0], b[0]), Math.min(cell.bounds[1], b[1]), Math.max(cell.bounds[2], b[2]), Math.max(cell.bounds[3], b[3])];
+  }
+
+  /** The arrays of one tile, in the local frame, appended to the parts of its cell. */
+  function computeTile(cell, id) {
     const entry = header.tiles[id];
     const b = bounds.get(id);
-    const holder = new THREE.Group();
-    holder.name = `far-${id}`;
-    holder.position.set(b[0], 0, b[1]);
-    const ga = farGroundArrays(buffer, entry.off, b, sea);
-    const ground = new THREE.Mesh(toGeometry(ga), groundMaterial);
-    ground.position.y = -0.9; // under the resident ground at the tile's edge, so no crack opens between the two
-    ground.name = 'far-ground';
-    holder.add(ground);
-    let tri = ga.index.length / 3;
-    let buildings = null;
-    if (entry.n > 0) {
-      const ba = farTileArrays(buffer, entry.off, entry.len);
-      if (ba.index.length) {
-        buildings = new THREE.Mesh(toGeometry(ba), buildingMaterial);
-        buildings.name = 'far-buildings';
-        holder.add(buildings);
-        tri += ba.triangles;
-      }
-    }
-    group.add(holder);
-    // the tile's water pieces (absolute coordinates, so a mesh of their own); shown and hidden with the tile
-    let waterTile = null;
+    // the ground sits 0.9 m low, under the resident ground at the tile's edge, so no crack opens between the two
+    cell.parts.ground.push({ id, offset: [b[0], -0.9, b[1]], ...farGroundArrays(buffer, entry.off, b, sea) });
+    if (entry.n > 0) cell.parts.buildings.push({ id, offset: [b[0], 0, b[1]], ...farTileArrays(buffer, entry.off, entry.len) });
     const pieces = water && waterTiles ? waterTiles[id] : null;
     if (pieces?.length) {
       const wa = farWaterArrays(pieces.flatMap((pc) => pc.p.map((q) => ({ ring: q.ring, holes: q.holes, level: pc.l }))));
-      if (wa.index.length) {
-        const g = new THREE.BufferGeometry();
-        g.setAttribute('position', new THREE.BufferAttribute(wa.position, 3));
-        g.setAttribute('waterTint', new THREE.BufferAttribute(Float32Array.from({ length: wa.position.length / 3 }, (_, i) => (Math.abs(wa.position[3 * i + 1] - 0.08 - sea) < 0.05 ? 1 : 0)), 1));
-        g.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(wa.position.length / 3 * 3).map((_, i) => (i % 3 === 1 ? 1 : 0)), 3));
-        g.setIndex(new THREE.BufferAttribute(wa.index, 1));
-        g.computeBoundingSphere();
-        waterTile = new THREE.Mesh(g, waterMaterial);
-        waterTile.name = `far-water-${id}`;
-        waterTile.raycast = () => {};
-        group.add(waterTile);
-        tri += wa.index.length / 3;
+      const n = wa.position.length / 3;
+      cell.parts.water.push({
+        id, position: wa.position, index: wa.index,
+        normal: new Float32Array(n * 3).map((_, i) => (i % 3 === 1 ? 1 : 0)),
+        waterTint: Float32Array.from({ length: n }, (_, i) => (Math.abs(wa.position[3 * i + 1] - 0.08 - sea) < 0.05 ? 1 : 0))
+      });
+    }
+  }
+
+  const partMaterials = { buildings: buildingMaterial, ground: groundMaterial, water: waterMaterial };
+
+  /** Merges one kind of part of a cell (one tile per step, so a large cell does not cost one long frame). */
+  function mergeStep(cell) {
+    const name = cell.toMerge[0];
+    cell.merging ||= mergeFarSteps(cell.parts[name]);
+    const step = cell.merging.next();
+    if (!step.done) return;
+    cell.merging = null;
+    cell.toMerge.shift();
+    const merged = step.value;
+    cell.parts[name] = null;
+    if (!merged) return;
+    const mesh = new THREE.Mesh(toGeometry(merged), partMaterials[name]);
+    mesh.name = name === 'water' ? `far-water-${cell.key}` : `far-${name}`;
+    if (name === 'water') mesh.raycast = () => {};
+    // `source` keeps the indices a hidden tile gets back when it leaves the resident rings
+    cell.merged.push({ mesh, ranges: merged.ranges, source: merged.index.slice(), hidden: new Set() });
+    cell.triangles += merged.index.length / 3;
+  }
+
+  function commitCell(cell) {
+    cell.meshes = cell.merged;
+    cell.merged = cell.parts = cell.toMerge = null;
+    stats.triangles += cell.triangles;
+    stats.tiles += cell.ids.length;
+    syncCell(cell);
+    for (const { mesh } of cell.meshes) group.add(mesh);
+  }
+
+  /** Shows the tiles of a built cell that are not resident. Returns how many. */
+  function syncCell(cell) {
+    const resident = new Set(cell.ids.filter(isResident));
+    for (const { mesh, ranges, source, hidden } of cell.meshes) {
+      const index = mesh.geometry.index;
+      for (const [id, range] of ranges) {
+        const hide = resident.has(id);
+        if (hide === hidden.has(id)) continue;
+        setRangeVisible(index.array, source, range, !hide);
+        index.addUpdateRange(range.start, range.count);
+        index.needsUpdate = true;
+        if (hide) hidden.add(id); else hidden.delete(id);
       }
+      mesh.visible = hidden.size < ranges.size;
+    }
+    return cell.ids.length - resident.size;
+  }
+
+  function removeCell(cell) {
+    for (const { mesh } of cell.meshes || cell.merged || []) disposeTree(mesh);
+    if (cell.meshes) {
+      stats.triangles -= cell.triangles;
+      stats.tiles -= cell.ids.length;
+    }
+    cell.parts = cell.toMerge = cell.merging = cell.merged = cell.meshes = null;
+    cell.next = cell.triangles = 0;
+  }
+
+  /** One step of a cell: the arrays of its next tile, then the merges, tile by tile; the last one shows the cell. */
+  function stepCell(cell) {
+    const t0 = performance.now();
+    if (!cell.parts) Object.assign(cell, { parts: { buildings: [], ground: [], water: [] }, toMerge: Object.keys(partMaterials), merged: [] });
+    if (cell.next < cell.ids.length) {
+      computeTile(cell, cell.ids[cell.next++]);
+      stats.builds++;
+    } else {
+      mergeStep(cell);
+      if (!cell.toMerge.length) commitCell(cell);
     }
     const ms = performance.now() - t0;
     stats.buildMs += ms;
     stats.maxBuildMs = Math.max(stats.maxBuildMs, ms);
-    stats.builds++;
-    stats.triangles += tri;
-    return { holder, waterTile, triangles: tri };
   }
 
-  function removeTile(id) {
-    const t = tiles.get(id);
-    if (!t) return;
-    stats.triangles -= t.triangles;
-    disposeTree(t.holder);
-    if (t.waterTile) disposeTree(t.waterTile);
-    tiles.delete(id);
-  }
-
-  // the wanted tiles, nearest first: re-planned every 200 ms, built within a few ms per frame
+  // the wanted cells, nearest first: re-planned every 200 ms, built within a few ms per frame
   let queue = [];
   function plan(x, z) {
     const want = [];
-    for (const id of ids) {
-      const b = bounds.get(id);
+    for (const cell of cells.values()) {
+      const b = cell.bounds;
       const d = Math.hypot(Math.max(b[0] - x, 0, x - b[2]), Math.max(b[1] - z, 0, z - b[3]));
-      if (d <= range) want.push([d, id]);
-      else if (tiles.has(id) && d > range * 1.15) removeTile(id);
+      if (d <= range) { if (!cell.meshes) want.push([d, cell]); } else if (d > range * 1.15) removeCell(cell);
     }
     want.sort((p, q) => p[0] - q[0]);
     queue = want.map((w) => w[1]);
@@ -186,45 +230,37 @@ export function createFarLayer(scene, { header, buffer, bounds, isResident = () 
     group,
     stats,
     /**
-     * Called every frame with the camera position (local frame). Plans every 200 ms; builds queued tiles for at most `budgetMs` per
-     * call (one tile at least), skipping the resident ones; shows a far tile only while its tile is not resident.
+     * Called every frame with the camera position (local frame). Plans every 200 ms; steps queued cells for at most `budgetMs` per
+     * call (one step at least); shows a far tile only while its tile is not resident.
      */
     update(x, z, { budgetMs = 4, now = performance.now() } = {}) {
       if (now - lastRun >= 200) { lastRun = now; plan(x, z); }
       const t0 = performance.now();
       let built = 0;
-      for (const id of queue) {
-        if (tiles.has(id) || isResident(id)) continue;
-        tiles.set(id, buildTile(id));
+      while (queue.length) {
+        stepCell(queue[0]);
+        if (queue[0].meshes) queue.shift();
         built++;
         if (performance.now() - t0 >= budgetMs) break;
       }
       let visible = 0;
-      for (const [id, t] of tiles) {
-        const resident = isResident(id);
-        t.holder.visible = !resident;
-        if (t.waterTile) t.waterTile.visible = !resident;
-        if (!resident) visible++;
-      }
-      stats.tiles = tiles.size;
+      for (const cell of cells.values()) if (cell.meshes) visible += syncCell(cell);
       stats.visible = visible;
       return built;
     },
-    /** Builds the `max` nearest wanted tiles at once (the boot, tests). */
+    /** Builds the nearest wanted cells at once, until they hold `max` tiles (the boot, tests). */
     flush(x, z, max = Infinity) {
       plan(x, z);
       let n = 0;
-      for (const id of queue) {
-        if (n >= max) break;
-        if (tiles.has(id) || isResident(id)) continue;
-        tiles.set(id, buildTile(id));
-        n++;
+      while (queue.length && n < max) {
+        const cell = queue.shift();
+        while (!cell.meshes) { stepCell(cell); n++; }
       }
       return n;
     },
-    has: (id) => tiles.has(id),
+    has: (id) => bounds.has(id) && !!cells.get(farCellKey(bounds.get(id)))?.meshes,
     dispose() {
-      for (const id of [...tiles.keys()]) removeTile(id);
+      for (const cell of cells.values()) removeCell(cell);
       disposeTree(group, { materials: true });
     }
   };

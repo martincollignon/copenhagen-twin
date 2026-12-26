@@ -118,6 +118,9 @@ const skyColourAt = (r) => {
 function createWaterMaterial({ sdf, bbox, planar, level = WATER.surfaceY, window = null }) {
   const material = new THREE.MeshStandardNodeMaterial({ roughness: 0.045, metalness: 0, envMapIntensity: 0 });
   material.name = 'cph-water';
+  // Since three.js r188 ambient and hemisphere lights are also reflected as a distant environment. The emissive term below already holds the
+  // reflected sky, so that would add it twice and turn the lakes pale; the sun's own highlights stay.
+  material.setupLightingModel = () => Object.assign(new THREE.PhysicalLightingModel(), { indirectRadiance() {} });
   const wp = positionWorld;
   const toCam = cameraPosition.sub(wp);
   const dist = length(toCam);

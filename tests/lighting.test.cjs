@@ -65,7 +65,6 @@ function createLighting(search = '') {
   class SkyMesh {
     constructor() {
       this.scale = { setScalar() {} };
-      this.turbidity = value(0);
       this.rayleigh = value(0);
       this.mieCoefficient = value(0);
       this.mieDirectionalG = value(0);
@@ -218,7 +217,7 @@ test('clear-midday aerial haze keeps moderate attenuation and caps in-scatter wi
   assert.ok(Math.abs(oneKilometreVeil - 0.1219) < 0.0001, `1 km veil was ${oneKilometreVeil}`);
   assert.equal(lighting.uFogMaxLuminance.value, 0.48);
   assert.equal(lighting.uFogSkyRoughness.value, 0.72);
-  assert.equal(lighting.sky.mieCoefficient.value, 0.0035);
+  assert.equal(lighting.sky.mieCoefficient.value, 0.0035 * 5.8 / 2);
 
   const source = {
     r: 4.0,
@@ -263,7 +262,7 @@ test('clear-midday haze adjustments leave overcast and other preset fog/sky valu
   assert.equal(overcast.currentFogDensity, 0.0004);
   assert.equal(overcast.uFogMaxLuminance.value, 100);
   assert.equal(overcast.uFogSkyRoughness.value, 0.3);
-  assert.equal(overcast.sky.mieCoefficient.value, 0.005);
+  assert.equal(overcast.sky.mieCoefficient.value, 0.005 * 8 / 2);
   assert.equal(overcast.sky.cloudCoverage.value, 0.78);
 
   const clear = createLighting().lighting;
@@ -271,10 +270,10 @@ test('clear-midday haze adjustments leave overcast and other preset fog/sky valu
   assert.equal(clear.currentFogDensity, 0.00032);
   assert.equal(clear.uFogMaxLuminance.value, 100);
   assert.equal(clear.uFogSkyRoughness.value, 0.3);
-  assert.equal(clear.sky.mieCoefficient.value, 0.01);
+  assert.equal(clear.sky.mieCoefficient.value, 0.01 * 9.5 / 2);
   clear.applyPreset('midnight');
   assert.equal(clear.currentFogDensity, 0.00036);
   assert.equal(clear.uFogMaxLuminance.value, 100);
   assert.equal(clear.uFogSkyRoughness.value, 0.3);
-  assert.equal(clear.sky.mieCoefficient.value, 0.004);
+  assert.equal(clear.sky.mieCoefficient.value, 0.004 * 4 / 2);
 });

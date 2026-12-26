@@ -58,6 +58,7 @@ function keyboardHarness(overrides = {}, moduleImports = {}) {
       './collision-shapes.js': collisionShapesModule,
       './static-colliders.js': staticCollidersModule,
       './rigid-meshes.js': { mergeRigidMeshes: () => ({}) },
+      './idle-props.js': { createIdleShadow: () => ({ update() {} }), withinRange: () => true },
       ...moduleImports
     }
   });
